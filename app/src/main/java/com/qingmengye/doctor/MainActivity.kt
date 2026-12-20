@@ -11,12 +11,15 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,15 +32,36 @@ import java.util.zip.ZipInputStream
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.io.ByteArrayOutputStream
+import java.util.zip.ZipFile
 
 data class ChartBeat(val timeMs: Long, val row: Int)
 data class ImportedChart(val title: String, val artist: String, val beats: List<ChartBeat>, val audio: File?)
+data class OnlineLevel(
+    val id: String, val song: String, val artist: String, val authors: String,
+    val difficulty: Int, val minBpm: Int, val maxBpm: Int, val rdzipUrl: String
+)
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        private const val MAX_RDZIP_BYTES = 100L * 1024L * 1024L
+        private const val MAX_RDZIP_EXPANDED_BYTES = 300L * 1024L * 1024L
+    }
     private var player: MediaPlayer? = null
     private var chart by mutableStateOf<ImportedChart?>(null)
     private var wallpaperUri by mutableStateOf<Uri?>(null)
     private var wallpaperBitmap by mutableStateOf<ImageBitmap?>(null)
+    private var showOnline by mutableStateOf(false)
+    private var onlineQuery by mutableStateOf("")
+    private var onlineLevels by mutableStateOf<List<OnlineLevel>>(emptyList())
+    private var onlineStatus by mutableStateOf("搜索 Rhythm Café 的公开谱面")
+    private var searchingOnline by mutableStateOf(false)
+    private var downloadingId by mutableStateOf<String?>(null)
+    private var downloadedFiles by mutableStateOf<List<File>>(emptyList())
     private var status by mutableStateOf("导入 .rdzip / .zip / .rdlevel 谱面开始")
     private var running by mutableStateOf(false)
     private var score by mutableIntStateOf(0)
@@ -62,6 +86,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         wallpaperUri = getSharedPreferences("doctor_settings", MODE_PRIVATE).getString("wallpaper_uri", null)?.let { Uri.parse(it) }
+        refreshDownloadedFiles()
         setContent {
             LaunchedEffect(wallpaperUri) {
                 val uri = wallpaperUri
@@ -86,6 +111,67 @@ class MainActivity : ComponentActivity() {
                 surface = Color(0xFF1A222A), onSurface = Color(0xFFEAF2F5)
             )) {
                 Surface(Modifier.fillMaxSize(), color = Color.Transparent) {
+                    if (showOnline) {
+                        AlertDialog(
+                            onDismissRequest = { showOnline = false },
+                            title = { Text("Rhythm Café 谱面中心") },
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = onlineQuery,
+                                        onValueChange = { onlineQuery = it },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        label = { Text("歌曲名 / 作者 / 关键词") },
+                                        singleLine = true,
+                                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = ImeAction.Search),
+                                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { searchOnlineLevels() })
+                                    )
+                                    Button(
+                                        onClick = { searchOnlineLevels() },
+                                        enabled = !searchingOnline && onlineQuery.isNotBlank(),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) { Text(if (searchingOnline) "正在搜索…" else "搜索谱面") }
+                                    Text(onlineStatus, color = Color.Gray, fontSize = 12.sp)
+                                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 300.dp)) {
+                                        items(onlineLevels, key = { it.id }) { level ->
+                                            Column(
+                                                Modifier.fillMaxWidth().padding(vertical = 7.dp),
+                                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                                            ) {
+                                                Text(level.song, fontSize = 15.sp)
+                                                Text(
+                                                    "${level.artist} · ${level.authors} · ${listOf("简单", "普通", "困难", "极难").getOrElse(level.difficulty) { "未知难度" }} · ${level.minBpm}-${level.maxBpm} BPM",
+                                                    color = Color.Gray, fontSize = 11.sp
+                                                )
+                                                Button(
+                                                    onClick = { downloadOnlineLevel(level) },
+                                                    enabled = downloadingId == null,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Text(if (downloadingId == level.id) "下载并校验中…" else "下载并加入曲库")
+                                                }
+                                            }
+                                            Divider()
+                                        }
+                                    }
+                                    if (downloadedFiles.isNotEmpty()) {
+                                        Text("本机已下载（离线可用）", color = Color(0xFF71E5D2))
+                                        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 110.dp)) {
+                                            items(downloadedFiles, key = { it.name }) { file ->
+                                                TextButton(
+                                                    onClick = { loadDownloadedFile(file); showOnline = false },
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) { Text(file.nameWithoutExtension, maxLines = 1) }
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            confirmButton = {
+                                TextButton(onClick = { showOnline = false }) { Text("关闭") }
+                            }
+                        )
+                    }
                     Box(Modifier.fillMaxSize()) {
                         Box(Modifier.fillMaxSize().background(Color(0xFF101419)))
                         wallpaperBitmap?.let { bitmap ->
@@ -112,6 +198,9 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         Button(onClick = { picker.launch(arrayOf("*/*")) }, enabled = !running) { Text("导入自定义谱面") }
+                        OutlinedButton(onClick = { showOnline = true; refreshDownloadedFiles() }, enabled = !running) {
+                            Text("在线谱面中心")
+                        }
                         chart?.let { c ->
                             Text(c.title, fontSize = 21.sp)
                             Text(c.artist.ifBlank { "未知作者" }, color = Color.Gray)
@@ -139,24 +228,37 @@ class MainActivity : ComponentActivity() {
 
     private fun importChart(uri: Uri) {
         try {
-            val dir = File(cacheDir, "charts/${System.currentTimeMillis()}").apply { mkdirs() }
             val name = queryName(uri)
             val source = contentResolver.openInputStream(uri) ?: error("无法读取文件")
             val bytes = source.use { it.readBytes() }
+            importChartBytes(name, bytes)
+        } catch (e: Exception) {
+            status = "导入失败：${e.message ?: "文件格式暂不支持"}"
+        }
+    }
+
+    private fun importChartBytes(name: String, bytes: ByteArray) {
+        try {
+            val dir = File(cacheDir, "charts/${System.currentTimeMillis()}").apply { mkdirs() }
             val levelFile: File
             if (name.endsWith(".rdzip", true) || name.endsWith(".zip", true)) {
                 ZipInputStream(bytes.inputStream()).use { zip ->
                     while (true) {
                         val entry = zip.nextEntry ?: break
-                        if (!entry.isDirectory && !entry.name.startsWith("/") && !entry.name.contains("../")) {
-                            val out = File(dir, entry.name)
-                            out.parentFile?.mkdirs()
-                            out.outputStream().use { zip.copyTo(it) }
+                        val normalizedName = entry.name.replace('\\\\', '/')
+                        val out = File(dir, normalizedName)
+                        val safeRoot = dir.canonicalPath + File.separator
+                        if (out.canonicalPath.startsWith(safeRoot)) {
+                            if (entry.isDirectory) out.mkdirs() else {
+                                out.parentFile?.mkdirs()
+                                out.outputStream().use { zip.copyTo(it) }
+                            }
                         }
                         zip.closeEntry()
                     }
                 }
-                levelFile = dir.walkTopDown().firstOrNull { it.isFile && it.name.endsWith(".rdlevel", true) }
+                levelFile = dir.walkTopDown().firstOrNull { it.isFile && it.name.equals("main.rdlevel", true) }
+                    ?: dir.walkTopDown().firstOrNull { it.isFile && it.name.endsWith(".rdlevel", true) }
                     ?: error("压缩包中没有找到 .rdlevel 文件")
             } else {
                 levelFile = File(dir, "import.rdlevel").apply { writeBytes(bytes) }
@@ -205,6 +307,196 @@ class MainActivity : ComponentActivity() {
             status = if (beats.isEmpty()) "谱面已读取，但没有识别到基础节拍事件" else "谱面导入成功"
         } catch (e: Exception) {
             status = "导入失败：${e.message ?: "文件格式暂不支持"}"
+        }
+    }
+
+    private fun refreshDownloadedFiles() {
+        val folder = File(filesDir, "downloaded_levels")
+        downloadedFiles = folder.listFiles()?.filter { it.isFile && it.extension.equals("rdzip", true) }
+            ?.sortedByDescending { it.lastModified() } ?: emptyList()
+    }
+
+    private fun searchOnlineLevels() {
+        val query = onlineQuery.trim()
+        if (query.isBlank()) {
+            onlineStatus = "请输入歌曲名、作者或关键词"
+            return
+        }
+        lifecycleScope.launch {
+            searchingOnline = true
+            onlineStatus = "正在连接 Rhythm Café…"
+            try {
+                val found = withContext(Dispatchers.IO) {
+                    val encoded = URLEncoder.encode(query, "UTF-8")
+                    val endpoint = URL("https://rhythm.cafe/api/levels/?q=$encoded&page=1&per_page=20&peer_review=approved")
+                    val connection = (endpoint.openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 15000
+                        readTimeout = 20000
+                        setRequestProperty("Accept", "application/json")
+                        setRequestProperty("User-Agent", "RhythmDoctorMobile/0.2")
+                        instanceFollowRedirects = true
+                    }
+                    try {
+                        val code = connection.responseCode
+                        val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+                        val response = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+                        if (code !in 200..299) error("谱面源返回 HTTP $code")
+                        val root = JSONObject(response)
+                        val results = root.optJSONObject("results") ?: root
+                        val hits = results.optJSONArray("hits") ?: JSONArray()
+                        buildList {
+                            for (i in 0 until hits.length()) {
+                                val item = hits.optJSONObject(i) ?: continue
+                                val authorsArray = item.optJSONArray("authors") ?: JSONArray()
+                                val authors = (0 until authorsArray.length()).mapNotNull { authorsArray.optString(it).takeIf(String::isNotBlank) }.joinToString(", ")
+                                val id = item.optString("id")
+                                val song = item.optString("song")
+                                val rdzip = item.optString("rdzip_url")
+                                if (id.isNotBlank() && song.isNotBlank() && rdzip.isNotBlank()) {
+                                    add(OnlineLevel(
+                                        id = id,
+                                        song = song,
+                                        artist = item.optString("artist"),
+                                        authors = authors.ifBlank { "作者未知" },
+                                        difficulty = item.optInt("difficulty", -1),
+                                        minBpm = item.optInt("min_bpm", 0),
+                                        maxBpm = item.optInt("max_bpm", 0),
+                                        rdzipUrl = rdzip
+                                    ))
+                                }
+                            }
+                        }
+                    } finally {
+                        connection.disconnect()
+                    }
+                }
+                onlineLevels = found
+                onlineStatus = if (found.isEmpty()) "没有找到已审核谱面，试试其他关键词" else "找到 ${found.size} 个谱面"
+            } catch (e: Exception) {
+                onlineStatus = "搜索失败：${e.message ?: "网络连接异常"}"
+            } finally {
+                searchingOnline = false
+            }
+        }
+    }
+
+    private fun downloadOnlineLevel(level: OnlineLevel) {
+        if (downloadingId != null) return
+        lifecycleScope.launch {
+            downloadingId = level.id
+            onlineStatus = "正在下载「${level.song}」，检查谱包和资源…"
+            try {
+                val saved = withContext(Dispatchers.IO) {
+                    val folder = File(filesDir, "downloaded_levels").apply { mkdirs() }
+                    val target = File(folder, "${level.id}.rdzip")
+                    val urls = listOf(
+                        "https://rhythm.cafe/levels/${level.id}/download/",
+                        level.rdzipUrl
+                    ).distinct()
+                    var lastError: Exception? = null
+                    var validBytes: ByteArray? = null
+                    for (address in urls) {
+                        try {
+                            val connection = (URL(address).openConnection() as HttpURLConnection).apply {
+                                requestMethod = "GET"
+                                connectTimeout = 20000
+                                readTimeout = 30000
+                                instanceFollowRedirects = true
+                                setRequestProperty("Accept", "application/zip, application/octet-stream, */*")
+                                setRequestProperty("User-Agent", "RhythmDoctorMobile/0.2")
+                            }
+                            try {
+                                val code = connection.responseCode
+                                if (code !in 200..299) error("下载源返回 HTTP $code")
+                                val length = connection.contentLengthLong
+                                if (length > MAX_RDZIP_BYTES) error("谱包超过 100 MB，已停止下载")
+                                val output = ByteArrayOutputStream()
+                                connection.inputStream.use { input ->
+                                    val buffer = ByteArray(16 * 1024)
+                                    var total = 0L
+                                    while (true) {
+                                        val count = input.read(buffer)
+                                        if (count < 0) break
+                                        total += count
+                                        if (total > MAX_RDZIP_BYTES) error("谱包超过 100 MB，已停止下载")
+                                        output.write(buffer, 0, count)
+                                    }
+                                }
+                                val bytes = output.toByteArray()
+                                validateRdzip(bytes)
+                                validBytes = bytes
+                                break
+                            } finally {
+                                connection.disconnect()
+                            }
+                        } catch (e: Exception) {
+                            lastError = e
+                        }
+                    }
+                    val bytes = validBytes ?: throw (lastError ?: Exception("所有下载地址均不可用"))
+                    val temp = File(folder, "${level.id}.rdzip.part")
+                    temp.writeBytes(bytes)
+                    if (target.exists()) target.delete()
+                    if (!temp.renameTo(target)) {
+                        temp.copyTo(target, overwrite = true)
+                        temp.delete()
+                    }
+                    target
+                }
+                refreshDownloadedFiles()
+                val data = withContext(Dispatchers.IO) { saved.readBytes() }
+                importChartBytes(saved.name, data)
+                status = "已下载并校验：${level.song}（已保存，可离线使用）"
+                onlineStatus = "下载成功，已加入本地曲库"
+                showOnline = false
+            } catch (e: Exception) {
+                onlineStatus = "下载失败：${e.message ?: "文件无效或网络中断"}"
+            } finally {
+                downloadingId = null
+            }
+        }
+    }
+
+    private fun validateRdzip(bytes: ByteArray) {
+        if (bytes.size < 4 || bytes[0] != 'P'.code.toByte() || bytes[1] != 'K'.code.toByte()) {
+            error("下载内容不是 ZIP 谱包")
+        }
+        var hasMainLevel = false
+        var entryCount = 0
+        var expandedBytes = 0L
+        java.util.zip.ZipInputStream(bytes.inputStream()).use { zip ->
+            val buffer = ByteArray(16 * 1024)
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                entryCount++
+                if (entryCount > 3000) error("谱包包含过多文件")
+                val normalized = entry.name.replace('\\\\', '/')
+                if (normalized.startsWith("/") || normalized.split('/').any { it == ".." }) {
+                    error("谱包包含不安全路径")
+                }
+                if (normalized.equals("main.rdlevel", true)) hasMainLevel = true
+                while (true) {
+                    val count = zip.read(buffer)
+                    if (count < 0) break
+                    expandedBytes += count
+                    if (expandedBytes > MAX_RDZIP_EXPANDED_BYTES) error("解压后体积过大，已停止")
+                }
+                zip.closeEntry()
+            }
+        }
+        if (!hasMainLevel) error("谱包缺少 main.rdlevel")
+    }
+
+    private fun loadDownloadedFile(file: File) {
+        lifecycleScope.launch {
+            try {
+                val bytes = withContext(Dispatchers.IO) { file.readBytes() }
+                importChartBytes(file.name, bytes)
+                status = "已从本地曲库载入：${file.nameWithoutExtension}"
+            } catch (e: Exception) {
+                status = "本地谱面载入失败：${e.message}"
+            }
         }
     }
 
