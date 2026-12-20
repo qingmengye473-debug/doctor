@@ -390,7 +390,7 @@ class MainActivity : ComponentActivity() {
 
     private fun downloadOnlineLevel(level: OnlineLevel) {
         if (downloadingId != null) return
-        lifecycleScope.launch {
+        mainScope.launch {
             downloadingId = level.id
             onlineStatus = "正在下载「${level.song}」，检查谱包和资源…"
             try {
@@ -509,7 +509,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun loadDownloadedFile(file: File) {
-        lifecycleScope.launch {
+        mainScope.launch {
             try {
                 val bytes = withContext(Dispatchers.IO) { file.readBytes() }
                 importChartBytes(file.name, bytes)
