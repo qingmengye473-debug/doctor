@@ -8,7 +8,6 @@ import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.lifecycle.lifecycleScope
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -28,10 +27,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONObject
+import org.json.JSONArray
 import java.io.File
 import java.util.zip.ZipInputStream
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import java.net.HttpURLConnection
@@ -48,6 +51,7 @@ data class OnlineLevel(
 )
 
 class MainActivity : ComponentActivity() {
+    private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     companion object {
         private const val MAX_RDZIP_BYTES = 100L * 1024L * 1024L
         private const val MAX_RDZIP_EXPANDED_BYTES = 300L * 1024L * 1024L
@@ -246,7 +250,7 @@ class MainActivity : ComponentActivity() {
                 ZipInputStream(bytes.inputStream()).use { zip ->
                     while (true) {
                         val entry = zip.nextEntry ?: break
-                        val normalizedName = entry.name.replace('\\\\', '/')
+                        val normalizedName = entry.name.replace(92.toChar(), '/')
                         val out = File(dir, normalizedName)
                         val safeRoot = dir.canonicalPath + File.separator
                         if (out.canonicalPath.startsWith(safeRoot)) {
@@ -325,7 +329,7 @@ class MainActivity : ComponentActivity() {
             onlineStatus = "请输入歌曲名、作者或关键词"
             return
         }
-        lifecycleScope.launch {
+        mainScope.launch {
             searchingOnline = true
             onlineStatus = "正在连接 Rhythm Café…"
             try {
@@ -573,6 +577,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         player?.release()
         player = null
+        mainScope.cancel()
         super.onDestroy()
     }
 }
