@@ -78,6 +78,9 @@ class MainActivity : ComponentActivity() {
     private var status by mutableStateOf("导入 .rdzip / .zip / .rdlevel 谱面开始")
     private var running by mutableStateOf(false)
     private var score by mutableIntStateOf(0)
+    private var missCount by mutableIntStateOf(0)
+    private var combo by mutableIntStateOf(0)
+    private var bestCombo by mutableIntStateOf(0)
     private var lastDelta by mutableStateOf("—")
     private var playheadMs by mutableLongStateOf(0L)
     private var inputOffsetMs by mutableIntStateOf(0)
@@ -107,7 +110,9 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(running) {
                 while (running) {
                     withFrameNanos { }
-                    playheadMs = currentChartTimeMs()
+                    val chartTime = currentChartTimeMs()
+                    playheadMs = chartTime
+                    advanceMissedBeats(chartTime - inputOffsetMs)
                 }
             }
             LaunchedEffect(wallpaperUri) {
@@ -243,6 +248,7 @@ class MainActivity : ComponentActivity() {
                         if (running) {
                             Text("跟随心跳提示，在第七拍按下", color = Color(0xFF71E5D2))
                             Text("得分  $score", fontSize = 26.sp)
+                            Text("连击  $combo  ·  最佳 $bestCombo  ·  漏击 $missCount", color = Color(0xFFB8C5CC), fontSize = 13.sp)
                             Text("最近判定  $lastDelta")
                             RhythmPlayfield(
                                 beats = chart?.beats.orEmpty(),
@@ -678,6 +684,9 @@ class MainActivity : ComponentActivity() {
             c.audio?.let { MediaPlayer().apply { setDataSource(it.absolutePath); prepare() } }
         } catch (_: Exception) { null }
         score = 0
+        missCount = 0
+        combo = 0
+        bestCombo = 0
         lastDelta = "—"
         beatIndex = 0
         tapCount = 0
@@ -724,6 +733,8 @@ class MainActivity : ComponentActivity() {
         val delta = now - c.beats[beatIndex].timeMs
         if (abs(delta) <= 150) {
             score += if (abs(delta) <= 45) 100 else if (abs(delta) <= 90) 70 else 40
+            combo++
+            bestCombo = maxOf(bestCombo, combo)
             lastDelta = "${if (delta >= 0) "+" else ""}${delta} ms · 命中"
             beatIndex++
         } else if (delta > 150) {
@@ -732,6 +743,19 @@ class MainActivity : ComponentActivity() {
             lastDelta = "${delta} ms · 偏早"
         }
         tapCount++
+    }
+
+    // Advance missed notes on the audio timeline, not on tap input.
+    // The 150 ms window matches the outer hit judgement window.
+    private fun advanceMissedBeats(chartTimeMs: Long) {
+        val beats = chart?.beats ?: return
+        while (beatIndex < beats.size && chartTimeMs > beats[beatIndex].timeMs + 150L) {
+            val missedAt = beats[beatIndex].timeMs
+            missCount++
+            combo = 0
+            lastDelta = "+${chartTimeMs - missedAt} ms · 漏击"
+            beatIndex++
+        }
     }
 
     private fun stopGame() {
