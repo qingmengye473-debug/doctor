@@ -428,8 +428,19 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     "AddOneshotBeat" -> {
-                        // One-shot timing is kept at its authored event until its full Tick/Interval/Loops schema is added.
-                        parsedBeats += ChartBeat(eventTime, row, eventTime, listOf(eventTime))
+                        // A standard oneshot has one pulse lasting Tick; Interval spaces repeated oneshots.
+                        // Cue-driven irregular patterns are handled separately in a later parser pass.
+                        val tick = event.optDouble("tick", 1.0).coerceIn(0.05, 64.0)
+                        val interval = event.optDouble("interval", tick * 2.0).coerceIn(0.05, 256.0)
+                        val loops = event.optInt("loops", 1).coerceIn(1, 512)
+                        for (loopIndex in 0 until loops) {
+                            val loopBeat = timed.beat + loopIndex * interval
+                            val pulseStart = timeAt(timed.bar, loopBeat)
+                            val hitTime = timeAt(timed.bar, loopBeat + tick)
+                            parsedBeats += ChartBeat(
+                                hitTime, row, pulseStart, listOf(pulseStart, hitTime)
+                            )
+                        }
                     }
                 }
             }
