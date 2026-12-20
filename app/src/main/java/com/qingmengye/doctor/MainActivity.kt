@@ -8,6 +8,7 @@ import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.lifecycleScope
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -237,7 +238,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun importChartBytes(name: String, bytes: ByteArray) {
+    private fun importChartBytes(name: String, bytes: ByteArray): Boolean {
         try {
             val dir = File(cacheDir, "charts/${System.currentTimeMillis()}").apply { mkdirs() }
             val levelFile: File
@@ -305,8 +306,10 @@ class MainActivity : ComponentActivity() {
                 settings.optString("artist"), beats, audio
             )
             status = if (beats.isEmpty()) "谱面已读取，但没有识别到基础节拍事件" else "谱面导入成功"
+            return true
         } catch (e: Exception) {
             status = "导入失败：${e.message ?: "文件格式暂不支持"}"
+            return false
         }
     }
 
@@ -349,7 +352,7 @@ class MainActivity : ComponentActivity() {
                             for (i in 0 until hits.length()) {
                                 val item = hits.optJSONObject(i) ?: continue
                                 val authorsArray = item.optJSONArray("authors") ?: JSONArray()
-                                val authors = (0 until authorsArray.length()).mapNotNull { authorsArray.optString(it).takeIf(String::isNotBlank) }.joinToString(", ")
+                                val authors = (0 until authorsArray.length()).mapNotNull { authorsArray.optString(it).takeIf { author -> author.isNotBlank() } }.joinToString(", ")
                                 val id = item.optString("id")
                                 val song = item.optString("song")
                                 val rdzip = item.optString("rdzip_url")
@@ -389,7 +392,8 @@ class MainActivity : ComponentActivity() {
             try {
                 val saved = withContext(Dispatchers.IO) {
                     val folder = File(filesDir, "downloaded_levels").apply { mkdirs() }
-                    val target = File(folder, "${level.id}.rdzip")
+                    val safeId = level.id.replace(Regex("[^A-Za-z0-9_-]"), "_")
+                    val target = File(folder, "${safeId}.rdzip")
                     val urls = listOf(
                         "https://rhythm.cafe/levels/${level.id}/download/",
                         level.rdzipUrl
@@ -435,7 +439,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     val bytes = validBytes ?: throw (lastError ?: Exception("所有下载地址均不可用"))
-                    val temp = File(folder, "${level.id}.rdzip.part")
+                    val temp = File(folder, "${safeId}.rdzip.part")
                     temp.writeBytes(bytes)
                     if (target.exists()) target.delete()
                     if (!temp.renameTo(target)) {
@@ -446,7 +450,9 @@ class MainActivity : ComponentActivity() {
                 }
                 refreshDownloadedFiles()
                 val data = withContext(Dispatchers.IO) { saved.readBytes() }
-                importChartBytes(saved.name, data)
+                if (!importChartBytes(saved.name, data)) {
+                    error("文件已下载，但当前版本暂时无法解析这份谱面")
+                }
                 status = "已下载并校验：${level.song}（已保存，可离线使用）"
                 onlineStatus = "下载成功，已加入本地曲库"
                 showOnline = false
@@ -459,33 +465,43 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun validateRdzip(bytes: ByteArray) {
-        if (bytes.size < 4 || bytes[0] != 'P'.code.toByte() || bytes[1] != 'K'.code.toByte()) {
-            error("下载内容不是 ZIP 谱包")
+        if (bytes.size < 22 || bytes[0] != 'P'.code.toByte() || bytes[1] != 'K'.code.toByte()) {
+            error("下载内容不是完整 ZIP 谱包")
         }
-        var hasMainLevel = false
-        var entryCount = 0
-        var expandedBytes = 0L
-        java.util.zip.ZipInputStream(bytes.inputStream()).use { zip ->
-            val buffer = ByteArray(16 * 1024)
-            while (true) {
-                val entry = zip.nextEntry ?: break
-                entryCount++
-                if (entryCount > 3000) error("谱包包含过多文件")
-                val normalized = entry.name.replace('\\\\', '/')
-                if (normalized.startsWith("/") || normalized.split('/').any { it == ".." }) {
-                    error("谱包包含不安全路径")
+        val checkFile = File.createTempFile("rdzip_check_", ".zip", cacheDir)
+        try {
+            checkFile.writeBytes(bytes)
+            var hasMainLevel = false
+            var entryCount = 0
+            var expandedBytes = 0L
+            ZipFile(checkFile).use { archive ->
+                val entries = archive.entries()
+                val buffer = ByteArray(16 * 1024)
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    entryCount++
+                    if (entryCount > 3000) error("谱包包含过多文件")
+                    val normalized = entry.name.replace('\\\\', '/')
+                    if (normalized.startsWith("/") || normalized.split('/').any { it == ".." }) {
+                        error("谱包包含不安全路径")
+                    }
+                    if (normalized.equals("main.rdlevel", true)) hasMainLevel = true
+                    if (!entry.isDirectory) {
+                        archive.getInputStream(entry).use { input ->
+                            while (true) {
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                expandedBytes += count
+                                if (expandedBytes > MAX_RDZIP_EXPANDED_BYTES) error("解压后体积过大，已停止")
+                            }
+                        }
+                    }
                 }
-                if (normalized.equals("main.rdlevel", true)) hasMainLevel = true
-                while (true) {
-                    val count = zip.read(buffer)
-                    if (count < 0) break
-                    expandedBytes += count
-                    if (expandedBytes > MAX_RDZIP_EXPANDED_BYTES) error("解压后体积过大，已停止")
-                }
-                zip.closeEntry()
             }
+            if (!hasMainLevel) error("谱包缺少 main.rdlevel")
+        } finally {
+            checkFile.delete()
         }
-        if (!hasMainLevel) error("谱包缺少 main.rdlevel")
     }
 
     private fun loadDownloadedFile(file: File) {
