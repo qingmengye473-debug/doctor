@@ -80,6 +80,7 @@ class MainActivity : ComponentActivity() {
     private var score by mutableIntStateOf(0)
     private var lastDelta by mutableStateOf("—")
     private var playheadMs by mutableLongStateOf(0L)
+    private var inputOffsetMs by mutableIntStateOf(0)
     private var startAt = 0L
     private var beatIndex = 0
     private var tapCount = 0
@@ -100,13 +101,13 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         wallpaperUri = getSharedPreferences("doctor_settings", MODE_PRIVATE).getString("wallpaper_uri", null)?.let { Uri.parse(it) }
+        inputOffsetMs = getSharedPreferences("doctor_settings", MODE_PRIVATE).getInt("input_offset_ms", 0).coerceIn(-150, 150)
         refreshDownloadedFiles()
         setContent {
             LaunchedEffect(running) {
                 while (running) {
                     withFrameNanos { }
-                    playheadMs = player?.currentPosition?.toLong()
-                        ?: (SystemClock.elapsedRealtime() - startAt).coerceAtLeast(0L)
+                    playheadMs = currentChartTimeMs()
                 }
             }
             LaunchedEffect(wallpaperUri) {
@@ -209,6 +210,17 @@ class MainActivity : ComponentActivity() {
                         Text("节奏医生 Mobile", fontSize = 27.sp)
                         Text(status, color = Color(0xFFB8C5CC))
                         if (!running) {
+                            Text("触控延迟校准：" + inputOffsetMs + " ms", color = Color(0xFFB8C5CC), fontSize = 12.sp)
+                            Slider(
+                                value = inputOffsetMs.toFloat(),
+                                onValueChange = {
+                                    inputOffsetMs = it.toInt()
+                                    getSharedPreferences("doctor_settings", MODE_PRIVATE).edit()
+                                        .putInt("input_offset_ms", inputOffsetMs).apply()
+                                },
+                                valueRange = -150f..150f,
+                                modifier = Modifier.fillMaxWidth()
+                            )
                             OutlinedButton(onClick = { wallpaperPicker.launch(arrayOf("image/*")) }) { Text("选择背景壁纸") }
                             if (wallpaperUri != null) {
                                 TextButton(onClick = {
@@ -583,10 +595,30 @@ class MainActivity : ComponentActivity() {
         status = if (player == null) "练习中（无伴奏计时）" else "练习中"
     }
 
+
+    private fun currentChartTimeMs(): Long {
+        val activePlayer = player
+        if (activePlayer == null) {
+            return (SystemClock.elapsedRealtime() - startAt).coerceAtLeast(0L)
+        }
+        return try {
+            val timestamp = activePlayer.timestamp
+            if (timestamp != null) {
+                val elapsedUs = (System.nanoTime() - timestamp.nanoTime) / 1_000L
+                val mediaUs = timestamp.mediaTimeUs + (elapsedUs * timestamp.clockRate).toLong()
+                (mediaUs / 1_000L).coerceAtLeast(0L)
+            } else {
+                activePlayer.currentPosition.toLong().coerceAtLeast(0L)
+            }
+        } catch (_: Exception) {
+            activePlayer.currentPosition.toLong().coerceAtLeast(0L)
+        }
+    }
+
     private fun onTap() {
         val c = chart ?: return
         if (!running || c.beats.isEmpty()) return
-        val now = player?.currentPosition?.toLong() ?: (SystemClock.elapsedRealtime() - startAt)
+        val now = currentChartTimeMs() - inputOffsetMs
         while (beatIndex < c.beats.size && c.beats[beatIndex].timeMs < now - 180) beatIndex++
         if (beatIndex >= c.beats.size) {
             lastDelta = "谱面结束"
