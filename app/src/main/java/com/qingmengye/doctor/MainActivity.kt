@@ -306,14 +306,17 @@ class MainActivity : ComponentActivity() {
             val settings = json.optJSONObject("settings") ?: JSONObject()
             val events = json.optJSONArray("events") ?: error("谱面缺少 events")
             data class TimedEvent(val bar: Int, val beat: Double, val order: Int, val event: JSONObject)
-            data class TempoPoint(val position: Double, val bpm: Double)
+            data class TempoInput(val bar: Int, val beat: Double, val order: Int, val bpm: Double)
+            data class TempoPoint(val position: Double, val order: Int, val bpm: Double)
+            data class MeterPoint(val bar: Int, val order: Int, val crotchets: Double)
             data class FreePattern(
                 val row: Int,
                 val startMs: Long,
                 var pulse: Int,
                 val pulseTimes: MutableList<Long>
             )
-            val bpmEvents = mutableListOf<TempoPoint>()
+            val bpmEvents = mutableListOf<TempoInput>()
+            val meterEvents = mutableListOf<MeterPoint>()
             val chartEvents = mutableListOf<TimedEvent>()
             var songName: String? = null
             for (i in 0 until events.length()) {
@@ -322,22 +325,48 @@ class MainActivity : ComponentActivity() {
                 val bar = e.optInt("bar", 1).coerceAtLeast(1)
                 val beat = e.optDouble("beat", 1.0).coerceAtLeast(1.0)
                 if (type == "SetBeatsPerMinute") {
-                    bpmEvents += TempoPoint((bar - 1) * 4.0 + beat - 1.0,
+                    bpmEvents += TempoInput(bar, beat, i,
                         e.optDouble("beatsPerMinute", 120.0).coerceIn(1.0, 1000.0))
+                }
+                if (type == "SetCrotchetsPerBar") {
+                    meterEvents += MeterPoint(bar, i,
+                        e.optDouble("crotchetsPerBar", 4.0).coerceIn(1.0, 32.0))
                 }
                 if (type == "PlaySong") {
                     val song = e.optJSONObject("song")
                     songName = song?.optString("filename")?.takeIf { it.isNotBlank() }
                         ?: e.optString("filename").takeIf { it.isNotBlank() }
+                    if (e.has("bpm")) {
+                        bpmEvents += TempoInput(bar, 1.0, i,
+                            e.optDouble("bpm", 120.0).coerceIn(1.0, 1000.0))
+                    }
                 }
                 if (type == "AddClassicBeat" || type == "AddFreeTimeBeat" ||
                     type == "PulseFreeTimeBeat" || type == "AddOneshotBeat") {
                     chartEvents += TimedEvent(bar, beat, i, e)
                 }
             }
-            val sortedTempo = bpmEvents.sortedBy { it.position }
+            val sortedMeters = meterEvents.sortedWith(compareBy<MeterPoint> { it.bar }.thenBy { it.order })
+            fun beatPosition(bar: Int, beat: Double): Double {
+                var currentBar = 1
+                var currentMeter = 4.0
+                var totalBeats = 0.0
+                for (meter in sortedMeters) {
+                    if (meter.bar > bar) break
+                    if (meter.bar > currentBar) {
+                        totalBeats += (meter.bar - currentBar) * currentMeter
+                        currentBar = meter.bar
+                    }
+                    currentMeter = meter.crotchets
+                }
+                totalBeats += (bar - currentBar) * currentMeter
+                return totalBeats + beat - 1.0
+            }
+            val sortedTempo = bpmEvents.map {
+                TempoPoint(beatPosition(it.bar, it.beat), it.order, it.bpm)
+            }.sortedWith(compareBy<TempoPoint> { it.position }.thenBy { it.order })
             fun timeAt(bar: Int, beat: Double): Long {
-                val target = (bar - 1) * 4.0 + beat - 1.0
+                val target = beatPosition(bar, beat)
                 var cursor = 0.0
                 var currentBpm = 120.0
                 var seconds = 0.0
