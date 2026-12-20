@@ -1,4 +1,4 @@
-package com.qingmeng.doctor
+package com.qingmengye.doctor
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
