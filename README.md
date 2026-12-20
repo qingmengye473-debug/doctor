@@ -1,23 +1,27 @@
 # Rhythm Doctor Mobile
 
-一个面向 Android 的轻量化《节奏医生》玩法实验项目，目标设备优先考虑中端 Android 手机。
+一个面向 Android 手机的《节奏医生》风格玩法实验项目。目标设备优先考虑中端 Android 手机，视觉与判定分层，避免动画帧率影响点击判定。
 
-## 当前原型（0.1.0）
+## 当前原型
 
-- Android 原生界面（Jetpack Compose），极简深色画面。
-- 通过系统文件选择器导入 .rdzip、.zip 或 .rdlevel。
-- 解压谱包并读取 main.rdlevel（或包内第一个 .rdlevel）。
-- 初步识别 AddClassicBeat、AddFreeTimeBeat、AddOneshotBeat 与 BPM 变化。
-- 基础单键点击判定与分数显示。
-- GitHub Actions 自动构建 Debug APK。
+- Android 原生界面（Jetpack Compose）。
+- 导入 .rdzip、.zip 或 .rdlevel；在线搜索 Rhythm Café 已审核谱面，下载后可离线载入。
+- 解包并读取 main.rdlevel，识别基础 BPM 与部分节拍事件。
+- 固定行式节奏区域：以七脉冲形式显示基础 Classic Beat，玩家在目标脉冲按下。
+- 游戏区域可直接点击；判定逻辑独立于 Canvas 绘制。
+- 音频时间优先读取 Android MediaPlayer 的 MediaTimestamp 锚点；不可用时回退到播放器位置或单调系统时钟。
+- 提供 -150 ms 至 +150 ms 触控校准滑块，设置保存在本机。
+- 自定义壁纸可选、可恢复默认并做解码降采样；壁纸不参与判定。
+- GitHub Actions 自动构建 Debug APK，并独立验证在线谱包下载。
 
-## 已知限制
+## 当前限制（请注意）
 
-这只是第一阶段原型，不代表完整兼容 Rhythm Doctor：
-- 当前只处理基础节拍事件；复杂事件、条件分支、变速细节、Swing、tick、2P、角色与视觉事件尚未实现。
-- 当前音频播放仅尝试读取谱包中 PlaySong 引用的本地音频；尚未完整处理资源引用、偏移与音量。
-- 在线谱面浏览/下载、谱面库管理、校准设置、判定统计图尚未接入。
-- 手机实际音频延迟和触控延迟必须在真机测试后校准，不能仅靠模拟器判断。
+这仍是早期玩法原型，不是完整的 Rhythm Doctor 移植，也不保证所有社区谱面可玩：
+- 当前只对 AddClassicBeat 做基础七脉冲展开；Free Time、Oneshot、Swing、Hold、Syncopation、条件分支等仍未完整实现。
+- 当前铺面是轻量化的固定行视觉骨架，尚未实现原作完整角色、心脏、动画、主题、背景/前景、特效与关卡演出。
+- PlaySong 资源定位、歌曲偏移/音量/音高、多个音轨和音效事件仍需完善。
+- 触控校准目前是手动补偿；不同手机、蓝牙耳机和扬声器的真实延迟必须真机测量。
+- CI 构建通过只代表代码可以打包，不代表运行帧率、触控延迟或谱面兼容性已经通过真机验收。
 
 ## 构建
 
@@ -25,7 +29,8 @@ GitHub Actions -> Build Rhythm Doctor Mobile APK。成功后下载 RhythmDoctorM
 
 ## 开发路线
 
-1. 完成 RDZIP 资源解析和节拍时间轴校准。
-2. 做低延迟音频时钟、触控采样和可调判定窗口。
-3. 增加在线谱面目录、搜索、下载、缓存和离线收藏。
-4. 扩展复杂谱面事件兼容与真机性能优化。
+1. 完善谱面时间轴：每小节拍数、BPM 变化位置、PlaySong 偏移与资源映射。
+2. 实现 Free Time、Oneshot、Swing、Hold 等核心节奏规则。
+3. 逐步完善固定行铺面、角色/心脏状态、节奏提示和关卡演出。
+4. 加入自动延迟测试与真机性能测试，优先保证稳定帧率和低抖动。
+5. 完善离线曲库、谱面兼容报告与导入错误提示。
