@@ -305,53 +305,106 @@ class MainActivity : ComponentActivity() {
             val json = JSONObject(levelFile.readText())
             val settings = json.optJSONObject("settings") ?: JSONObject()
             val events = json.optJSONArray("events") ?: error("谱面缺少 events")
-            val bpmEvents = mutableListOf<Pair<Int, Double>>()
-            val beatEvents = mutableListOf<Triple<Int, Double, JSONObject>>()
+            data class TimedEvent(val bar: Int, val beat: Double, val order: Int, val event: JSONObject)
+            data class TempoPoint(val position: Double, val bpm: Double)
+            data class FreePattern(
+                val row: Int,
+                val startMs: Long,
+                var pulse: Int,
+                val pulseTimes: MutableList<Long>
+            )
+            val bpmEvents = mutableListOf<TempoPoint>()
+            val chartEvents = mutableListOf<TimedEvent>()
             var songName: String? = null
             for (i in 0 until events.length()) {
                 val e = events.optJSONObject(i) ?: continue
                 val type = e.optString("type")
                 val bar = e.optInt("bar", 1).coerceAtLeast(1)
-                val beat = e.optDouble("beat", 1.0)
+                val beat = e.optDouble("beat", 1.0).coerceAtLeast(1.0)
                 if (type == "SetBeatsPerMinute") {
-                    bpmEvents += bar to e.optDouble("beatsPerMinute", 120.0).coerceIn(1.0, 1000.0)
+                    bpmEvents += TempoPoint((bar - 1) * 4.0 + beat - 1.0,
+                        e.optDouble("beatsPerMinute", 120.0).coerceIn(1.0, 1000.0))
                 }
                 if (type == "PlaySong") {
                     val song = e.optJSONObject("song")
                     songName = song?.optString("filename")?.takeIf { it.isNotBlank() }
                         ?: e.optString("filename").takeIf { it.isNotBlank() }
                 }
-                if (type == "AddClassicBeat" || type == "AddFreeTimeBeat" || type == "AddOneshotBeat") {
-                    beatEvents += Triple(bar, beat, e)
+                if (type == "AddClassicBeat" || type == "AddFreeTimeBeat" ||
+                    type == "PulseFreeTimeBeat" || type == "AddOneshotBeat") {
+                    chartEvents += TimedEvent(bar, beat, i, e)
                 }
             }
-            val sortedTempo = bpmEvents.sortedBy { it.first }
+            val sortedTempo = bpmEvents.sortedBy { it.position }
             fun timeAt(bar: Int, beat: Double): Long {
-                var seconds = 0.0
+                val target = (bar - 1) * 4.0 + beat - 1.0
+                var cursor = 0.0
                 var currentBpm = 120.0
-                var currentBar = 1
-                for ((tempoBar, bpm) in sortedTempo) {
-                    if (tempoBar >= bar) break
-                    seconds += (tempoBar - currentBar) * 4.0 * 60.0 / currentBpm
-                    currentBar = tempoBar
-                    currentBpm = bpm
+                var seconds = 0.0
+                for (tempo in sortedTempo) {
+                    if (tempo.position > target) break
+                    if (tempo.position > cursor) {
+                        seconds += (tempo.position - cursor) * 60.0 / currentBpm
+                        cursor = tempo.position
+                    }
+                    currentBpm = tempo.bpm
                 }
-                seconds += (bar - currentBar) * 4.0 * 60.0 / currentBpm
-                seconds += (beat - 1.0) * 60.0 / currentBpm
+                if (target > cursor) seconds += (target - cursor) * 60.0 / currentBpm
                 return (seconds * 1000.0).toLong()
             }
-            val beats = beatEvents.map { (bar, beat, event) ->
+            val activeFreePatterns = mutableListOf<FreePattern>()
+            val parsedBeats = mutableListOf<ChartBeat>()
+            val orderedEvents = chartEvents.sortedWith(
+                compareBy<TimedEvent> { timeAt(it.bar, it.beat) }.thenBy { it.order }
+            )
+            for (timed in orderedEvents) {
+                val event = timed.event
+                val type = event.optString("type")
                 val row = event.optInt("row", 0)
-                val start = timeAt(bar, beat)
-                if (event.optString("type") == "AddClassicBeat") {
-                    val tick = event.optDouble("tick", 1.0).coerceIn(0.05, 16.0)
-                    val pulses = (0..6).map { pulse -> timeAt(bar, beat + tick * pulse) }
-                    ChartBeat(pulses.last(), row, start, pulses)
-                } else {
-                    // Preserve authored event timing until free-time and oneshot rules are implemented.
-                    ChartBeat(start, row, start, listOf(start))
+                val eventTime = timeAt(timed.bar, timed.beat)
+                when (type) {
+                    "AddClassicBeat" -> {
+                        val tick = event.optDouble("tick", 1.0).coerceIn(0.05, 16.0)
+                        val pulses = (0..6).map { pulse -> timeAt(timed.bar, timed.beat + tick * pulse) }
+                        parsedBeats += ChartBeat(pulses.last(), row, eventTime, pulses)
+                    }
+                    "AddFreeTimeBeat" -> {
+                        val initialPulse = event.optInt("pulse", 0).coerceIn(0, 6)
+                        val pattern = FreePattern(row, eventTime, initialPulse, mutableListOf(eventTime))
+                        activeFreePatterns += pattern
+                        if (initialPulse == 6) {
+                            parsedBeats += ChartBeat(eventTime, row, eventTime, pattern.pulseTimes.toList())
+                        }
+                    }
+                    "PulseFreeTimeBeat" -> {
+                        val action = event.optString("action", "Increment")
+                        val iterator = activeFreePatterns.iterator()
+                        while (iterator.hasNext()) {
+                            val pattern = iterator.next()
+                            if (row != pattern.row) continue
+                            val previousPulse = pattern.pulse
+                            when (action) {
+                                "Increment" -> pattern.pulse = (pattern.pulse + 1).coerceAtMost(6)
+                                "Decrement" -> pattern.pulse = (pattern.pulse - 1).coerceAtLeast(0)
+                                "Custom" -> pattern.pulse = event.optInt("customPulse", pattern.pulse).coerceIn(0, 6)
+                                "Remove" -> { iterator.remove(); continue }
+                                else -> continue
+                            }
+                            pattern.pulseTimes += eventTime
+                            if (pattern.pulse == 6 && previousPulse != 6) {
+                                parsedBeats += ChartBeat(
+                                    eventTime, pattern.row, pattern.startMs, pattern.pulseTimes.toList()
+                                )
+                            }
+                        }
+                    }
+                    "AddOneshotBeat" -> {
+                        // One-shot timing is kept at its authored event until its full Tick/Interval/Loops schema is added.
+                        parsedBeats += ChartBeat(eventTime, row, eventTime, listOf(eventTime))
+                    }
                 }
-            }.sortedBy { it.timeMs }
+            }
+            val beats = parsedBeats.sortedBy { it.timeMs }
             val audio = songName?.let { File(levelFile.parentFile, it) }?.takeIf { it.exists() }
             chart = ImportedChart(
                 settings.optString("song", levelFile.nameWithoutExtension),
