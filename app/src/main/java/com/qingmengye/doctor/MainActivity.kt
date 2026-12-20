@@ -66,8 +66,19 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(wallpaperUri) {
                 val uri = wallpaperUri
                 wallpaperBitmap = if (uri == null) null else withContext(Dispatchers.IO) {
-                    try { contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it)?.asImageBitmap() } }
-                    catch (_: Exception) { null }
+                    try {
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                        val targetW = resources.displayMetrics.widthPixels.coerceAtLeast(1)
+                        val targetH = resources.displayMetrics.heightPixels.coerceAtLeast(1)
+                        var sample = 1
+                        while (bounds.outWidth / (sample * 2) >= targetW &&
+                            bounds.outHeight / (sample * 2) >= targetH) sample *= 2
+                        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+                        contentResolver.openInputStream(uri)?.use {
+                            BitmapFactory.decodeStream(it, null, options)?.asImageBitmap()
+                        }
+                    } catch (_: Exception) { null }
                 }
             }
             MaterialTheme(colorScheme = darkColorScheme(
