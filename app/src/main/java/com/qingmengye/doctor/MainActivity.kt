@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.background
@@ -27,6 +28,10 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONObject
@@ -200,70 +205,136 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                     Box(Modifier.fillMaxSize()) {
-                        Box(Modifier.fillMaxSize().background(Color(0xFF101419)))
-                        wallpaperBitmap?.let { bitmap ->
-                            Image(bitmap = bitmap, contentDescription = "自定义背景壁纸",
-                                modifier = Modifier.fillMaxSize().alpha(0.58f), contentScale = ContentScale.Crop)
-                            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.30f)))
-                        }
-                        Column(
-                        Modifier.fillMaxSize().padding(22.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterVertically)
-                    ) {
-                        Text("RHYTHM DOCTOR", color = Color(0xFF71E5D2), fontSize = 13.sp)
-                        Text("节奏医生 Mobile", fontSize = 27.sp)
-                        Text(status, color = Color(0xFFB8C5CC))
-                        if (!running) {
-                            Text("触控延迟校准：" + inputOffsetMs + " ms", color = Color(0xFFB8C5CC), fontSize = 12.sp)
-                            Slider(
-                                value = inputOffsetMs.toFloat(),
-                                onValueChange = {
-                                    inputOffsetMs = it.toInt()
-                                    getSharedPreferences("doctor_settings", MODE_PRIVATE).edit()
-                                        .putInt("input_offset_ms", inputOffsetMs).apply()
-                                },
-                                valueRange = -150f..150f,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            OutlinedButton(onClick = { wallpaperPicker.launch(arrayOf("image/*")) }) { Text("选择背景壁纸") }
-                            if (wallpaperUri != null) {
-                                TextButton(onClick = {
-                                    wallpaperUri = null
-                                    wallpaperBitmap = null
-                                    getSharedPreferences("doctor_settings", MODE_PRIVATE).edit().remove("wallpaper_uri").apply()
-                                }) { Text("恢复默认背景") }
+                        // Default shrine-inspired illustrated wallpaper; a user-selected image may replace it.
+                        Canvas(Modifier.fillMaxSize()) {
+                            drawRect(brush = Brush.verticalGradient(
+                                listOf(Color(0xFF211D42), Color(0xFF65456F), Color(0xFFF0A0B7))
+                            ))
+                            // distant mountain silhouettes
+                            val hills = Path().apply {
+                                moveTo(0f, size.height * 0.72f)
+                                lineTo(size.width * 0.18f, size.height * 0.52f)
+                                lineTo(size.width * 0.34f, size.height * 0.70f)
+                                lineTo(size.width * 0.55f, size.height * 0.48f)
+                                lineTo(size.width * 0.78f, size.height * 0.72f)
+                                lineTo(size.width, size.height * 0.56f)
+                                lineTo(size.width, size.height)
+                                lineTo(0f, size.height)
+                                close()
+                            }
+                            drawPath(hills, Color(0xFF392D58).copy(alpha = 0.65f))
+                            // torii gate
+                            val gate = Color(0xFFB94F69).copy(alpha = 0.78f)
+                            drawLine(gate, Offset(size.width * 0.60f, size.height * 0.43f),
+                                Offset(size.width * 0.96f, size.height * 0.43f), 18f)
+                            drawLine(gate, Offset(size.width * 0.57f, size.height * 0.47f),
+                                Offset(size.width * 0.99f, size.height * 0.47f), 8f)
+                            drawLine(gate, Offset(size.width * 0.65f, size.height * 0.45f),
+                                Offset(size.width * 0.65f, size.height * 0.98f), 13f)
+                            drawLine(gate, Offset(size.width * 0.91f, size.height * 0.45f),
+                                Offset(size.width * 0.91f, size.height * 0.98f), 13f)
+                            // soft lantern glow and drifting sakura petals
+                            drawCircle(Color(0xFFFFD6B0).copy(alpha = 0.28f), size.minDimension * 0.15f,
+                                Offset(size.width * 0.82f, size.height * 0.78f))
+                            for (i in 0 until 34) {
+                                val x = ((i * 173 + 61) % 997) / 997f * size.width
+                                val y = ((i * 239 + 17) % 991) / 991f * size.height
+                                drawCircle(Color(0xFFFFC5D8).copy(alpha = 0.25f + (i % 4) * 0.08f),
+                                    2.5f + (i % 3) * 1.5f, Offset(x, y))
                             }
                         }
-                        Button(onClick = { picker.launch(arrayOf("*/*")) }, enabled = !running) { Text("导入自定义谱面") }
-                        OutlinedButton(onClick = { showOnline = true; refreshDownloadedFiles() }, enabled = !running) {
-                            Text("在线谱面中心")
+                        wallpaperBitmap?.let { bitmap ->
+                            Image(bitmap = bitmap, contentDescription = "自定义背景壁纸",
+                                modifier = Modifier.fillMaxSize().alpha(0.72f), contentScale = ContentScale.Crop)
+                            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.24f)))
                         }
-                        chart?.let { c ->
-                            Text(c.title, fontSize = 21.sp)
-                            Text(c.artist.ifBlank { "未知作者" }, color = Color.Gray)
-                            Text("识别到 ${c.beats.size} 个节拍", color = Color(0xFF71E5D2))
-                            Button(onClick = { startGame() }, enabled = c.beats.isNotEmpty()) { Text("开始练习") }
-                        }
-                        if (running) {
-                            Text("跟随心跳提示，在第七拍按下", color = Color(0xFF71E5D2))
-                            Text("得分  $score", fontSize = 26.sp)
-                            Text("连击  $combo  ·  最佳 $bestCombo  ·  漏击 $missCount", color = Color(0xFFB8C5CC), fontSize = 13.sp)
-                            Text("最近判定  $lastDelta")
-                            RhythmPlayfield(
-                                beats = chart?.beats.orEmpty(),
-                                playheadMs = playheadMs,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxWidth()
-                                    .pointerInput(running) {
+                        if (!running) {
+                            Row(
+                                Modifier.fillMaxSize().padding(horizontal = 26.dp, vertical = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(24.dp)
+                            ) {
+                                Column(
+                                    Modifier.weight(0.82f),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text("RHYTHM DOCTOR", color = Color(0xFFFFC2D6), fontSize = 13.sp)
+                                    Text("节奏医生", color = Color.White, fontSize = 34.sp)
+                                    Text("在樱花与鸟居之间，跟随每一次心跳。", color = Color(0xFFF6DCE7), fontSize = 13.sp)
+                                    Text(status, color = Color(0xFFFFEAF1), fontSize = 12.sp, maxLines = 2)
+                                }
+                                Column(
+                                    Modifier.weight(1.18f),
+                                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Button(onClick = { picker.launch(arrayOf("*/*")) }, modifier = Modifier.weight(1f)) {
+                                            Text("导入自定义谱面")
+                                        }
+                                        OutlinedButton(onClick = { showOnline = true; refreshDownloadedFiles() },
+                                            modifier = Modifier.weight(1f)) { Text("在线谱面中心") }
+                                    }
+                                    Text("触控延迟校准：$inputOffsetMs ms", color = Color(0xFFFFEAF1), fontSize = 12.sp)
+                                    Slider(
+                                        value = inputOffsetMs.toFloat(),
+                                        onValueChange = {
+                                            inputOffsetMs = it.toInt()
+                                            getSharedPreferences("doctor_settings", MODE_PRIVATE).edit()
+                                                .putInt("input_offset_ms", inputOffsetMs).apply()
+                                        },
+                                        valueRange = -150f..150f,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    chart?.let { c ->
+                                        Text(c.title, fontSize = 18.sp, color = Color.White, maxLines = 1)
+                                        Text("${c.artist.ifBlank { "未知作者" }} · ${c.beats.size} 个节拍",
+                                            color = Color(0xFFF6DCE7), fontSize = 12.sp, maxLines = 1)
+                                        Button(onClick = { startGame() }, enabled = c.beats.isNotEmpty()) {
+                                            Text("开始练习")
+                                        }
+                                    } ?: Text("导入谱面后即可开始练习", color = Color(0xFFF6DCE7), fontSize = 12.sp)
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        TextButton(onClick = { wallpaperPicker.launch(arrayOf("image/*")) }) {
+                                            Text("更换背景")
+                                        }
+                                        if (wallpaperUri != null) {
+                                            TextButton(onClick = {
+                                                wallpaperUri = null
+                                                wallpaperBitmap = null
+                                                getSharedPreferences("doctor_settings", MODE_PRIVATE).edit()
+                                                    .remove("wallpaper_uri").apply()
+                                            }) { Text("恢复默认") }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Column(
+                                Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Text("跟随心跳提示，在第七拍按下", color = Color(0xFFFFD5E2))
+                                Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                                    Text("得分  $score", fontSize = 22.sp, color = Color.White)
+                                    Text("连击  $combo · 最佳 $bestCombo · 漏击 $missCount",
+                                        color = Color(0xFFF6DCE7), fontSize = 13.sp)
+                                    Text("最近判定  $lastDelta", color = Color.White, fontSize = 13.sp)
+                                }
+                                RhythmPlayfield(
+                                    beats = chart?.beats.orEmpty(),
+                                    playheadMs = playheadMs,
+                                    modifier = Modifier.weight(1f).fillMaxWidth().pointerInput(running) {
                                         detectTapGestures { onTap() }
                                     }
-                            )
-                            Text("点击节奏区域任意位置", color = Color(0xFFB8C5CC), fontSize = 13.sp)
-                            OutlinedButton(onClick = { stopGame() }) { Text("结束") }
-                        }
-                        Text("轻量模式 · 极简背景 · 离线谱面", color = Color.Gray, fontSize = 12.sp)
+                                )
+                                Row(verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                    Text("点击节奏区域任意位置", color = Color(0xFFF6DCE7), fontSize = 12.sp)
+                                    OutlinedButton(onClick = { stopGame() }) { Text("结束") }
+                                }
+                            }
                         }
                     }
                 }
