@@ -1,29 +1,34 @@
-package com.qingmengye.doctor
+package com.qingmeng.doctor
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 
 /**
- * A lightweight, fixed-row Rhythm Doctor-inspired playfield.
- * It visualizes pulse progression; judgement is deliberately handled elsewhere.
+ * Lightweight ECG-inspired fixed-row playfield.
+ * This is a custom visual implementation; judgement remains on the audio clock.
  */
-@androidx.compose.runtime.Composable
+@Composable
 fun RhythmPlayfield(
     beats: List<ChartBeat>,
     playheadMs: Long,
     modifier: Modifier = Modifier
 ) {
-    val rows = beats.map { it.row }.distinct().sorted().take(4)
+    val rows = remember(beats) { beats.map { it.row }.distinct().sorted().take(4) }
+    val beatsByRow = remember(beats, rows) { rows.associateWith { row -> beats.filter { it.row == row } } }
+
     Canvas(
         modifier = modifier
             .fillMaxWidth()
@@ -36,63 +41,85 @@ fun RhythmPlayfield(
         rows.forEachIndexed { index, row ->
             val top = index * rowHeight
             val centerY = top + rowHeight * 0.52f
+            val left = size.width * 0.10f
+            val right = size.width * 0.88f
+            val width = right - left
+
             drawRoundRect(
                 color = Color(0xFF1B2831),
-                topLeft = Offset(10.dp.toPx(), top + 5.dp.toPx()),
-                size = Size(size.width - 20.dp.toPx(), rowHeight - 10.dp.toPx()),
+                topLeft = Offset(8.dp.toPx(), top + 5.dp.toPx()),
+                size = Size(size.width - 16.dp.toPx(), rowHeight - 10.dp.toPx()),
                 cornerRadius = androidx.compose.ui.geometry.CornerRadius(12.dp.toPx())
             )
-            drawLine(
-                color = Color(0xFF58717B),
-                start = Offset(size.width * 0.12f, centerY),
-                end = Offset(size.width * 0.88f, centerY),
-                strokeWidth = 2.dp.toPx()
-            )
 
-            val rowBeats = beats.filter { it.row == row }
+            val rowBeats = beatsByRow[row].orEmpty()
             val active = rowBeats.minByOrNull { abs(it.timeMs - playheadMs) }
-            val pulseTimes = active?.pulseTimesMs.orEmpty()
-            val activePulse = pulseTimes.indexOfLast { it <= playheadMs }.coerceIn(0, 6)
-            val left = size.width * 0.16f
-            val right = size.width * 0.84f
-            val spacing = (right - left) / 6f
+            val pulses = active?.pulseTimesMs.orEmpty().take(7)
+            val firstPulse = pulses.firstOrNull() ?: 0L
+            val lastPulse = pulses.lastOrNull() ?: firstPulse
+            val duration = (lastPulse - firstPulse).coerceAtLeast(1L)
+            val activePulse = pulses.indices.minByOrNull { abs(pulses[it] - playheadMs) } ?: 0
+            val activeX = if (pulses.isNotEmpty()) {
+                left + width * ((pulses[activePulse] - firstPulse).toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+            } else left
 
-            for (pulse in 0..6) {
-                val x = left + spacing * pulse
-                val isCurrent = active != null && pulse == activePulse
-                val isFinal = pulse == 6
-                val radius = when {
-                    isCurrent -> 9.dp.toPx()
-                    isFinal -> 7.dp.toPx()
-                    else -> 5.dp.toPx()
+            // ECG baseline and pulse spikes use authored pulse times, not evenly spaced guesses.
+            drawLine(
+                color = Color(0xFF526A75),
+                start = Offset(left, centerY),
+                end = Offset(right, centerY),
+                strokeWidth = 1.5.dp.toPx()
+            )
+            if (pulses.isNotEmpty()) {
+                val wave = Path()
+                wave.moveTo(left, centerY)
+                pulses.forEachIndexed { pulseIndex, pulseTime ->
+                    val x = left + width * ((pulseTime - firstPulse).toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+                    val spikeHeight = if (pulseIndex == 6) 20.dp.toPx() else 13.dp.toPx()
+                    wave.lineTo(x - 5.dp.toPx(), centerY)
+                    wave.lineTo(x - 1.dp.toPx(), centerY - spikeHeight * 0.35f)
+                    wave.lineTo(x + 1.dp.toPx(), centerY + spikeHeight)
+                    wave.lineTo(x + 4.dp.toPx(), centerY - spikeHeight * 0.55f)
+                    wave.lineTo(x + 7.dp.toPx(), centerY)
                 }
-                val color = when {
-                    isCurrent -> Color(0xFF72E7D2)
-                    isFinal -> Color(0xFFFFD166)
-                    else -> Color(0xFF78909C)
+                wave.lineTo(right, centerY)
+                drawPath(
+                    path = wave,
+                    color = Color(0xFF72DCCB),
+                    style = Stroke(width = 2.dp.toPx())
+                )
+
+                pulses.forEachIndexed { pulseIndex, pulseTime ->
+                    val x = left + width * ((pulseTime - firstPulse).toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+                    val isCurrent = pulseIndex == activePulse
+                    val isTarget = pulseIndex == 6
+                    val color = if (isTarget) Color(0xFFFFD166) else Color(0xFF83A2AD)
+                    if (isCurrent) {
+                        drawCircle(color.copy(alpha = 0.22f), 12.dp.toPx(), Offset(x, centerY))
+                        drawCircle(Color(0xFFB7FFF2), 4.dp.toPx(), Offset(x, centerY))
+                    } else {
+                        drawCircle(color, if (isTarget) 4.dp.toPx() else 2.5.dp.toPx(), Offset(x, centerY))
+                    }
                 }
-                drawCircle(color = color.copy(alpha = if (isCurrent) 1f else 0.72f), radius = radius, center = Offset(x, centerY))
-                if (isCurrent) {
-                    drawCircle(
-                        color = color.copy(alpha = 0.35f),
-                        radius = radius * 1.9f,
-                        center = Offset(x, centerY),
-                        style = Stroke(width = 2.dp.toPx())
-                    )
-                }
+                drawLine(
+                    color = Color(0xFFB7FFF2).copy(alpha = 0.8f),
+                    start = Offset(activeX, centerY - 25.dp.toPx()),
+                    end = Offset(activeX, centerY + 25.dp.toPx()),
+                    strokeWidth = 1.dp.toPx()
+                )
             }
 
-            // A small heart-like monitor marker at the end of the row.
-            val heartX = size.width * 0.92f
-            drawCircle(Color(0xFFEF6B78), radius = 7.dp.toPx(), center = Offset(heartX - 3.dp.toPx(), centerY - 2.dp.toPx()))
-            drawCircle(Color(0xFFEF6B78), radius = 7.dp.toPx(), center = Offset(heartX + 3.dp.toPx(), centerY - 2.dp.toPx()))
-            val path = androidx.compose.ui.graphics.Path().apply {
-                moveTo(heartX - 9.dp.toPx(), centerY)
-                lineTo(heartX, centerY + 10.dp.toPx())
-                lineTo(heartX + 9.dp.toPx(), centerY)
+            // Small monitor heart; kept deliberately simple for mobile rendering cost.
+            val heartX = size.width * 0.93f
+            drawCircle(Color(0xFFEF6B78), 5.dp.toPx(), Offset(heartX - 3.dp.toPx(), centerY - 2.dp.toPx()))
+            drawCircle(Color(0xFFEF6B78), 5.dp.toPx(), Offset(heartX + 3.dp.toPx(), centerY - 2.dp.toPx()))
+            val heart = Path().apply {
+                moveTo(heartX - 8.dp.toPx(), centerY)
+                lineTo(heartX, centerY + 8.dp.toPx())
+                lineTo(heartX + 8.dp.toPx(), centerY)
                 close()
             }
-            drawPath(path, Color(0xFFEF6B78))
+            drawPath(heart, Color(0xFFEF6B78))
         }
     }
 }
