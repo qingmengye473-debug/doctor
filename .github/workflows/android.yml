@@ -7,6 +7,7 @@ on:
       - 'app/**'
       - '*.gradle.kts'
       - 'settings.gradle.kts'
+      - 'scripts/**'
       - '.github/workflows/android.yml'
 jobs:
   build:
@@ -38,3 +39,10 @@ jobs:
           name: RhythmDoctorMobile-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+  verify-online-chart-download:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Rhythm Cafe search and complete RDZIP download
+        run: python3 scripts/verify_rhythm_cafe_download.py
