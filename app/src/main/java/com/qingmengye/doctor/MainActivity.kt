@@ -1,13 +1,19 @@
 package com.qingmengye.doctor
 
 import android.media.MediaPlayer
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -20,6 +26,8 @@ import org.json.JSONObject
 import java.io.File
 import java.util.zip.ZipInputStream
 import kotlin.math.abs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 data class ChartBeat(val timeMs: Long, val row: Int)
 data class ImportedChart(val title: String, val artist: String, val beats: List<ChartBeat>, val audio: File?)
@@ -27,6 +35,8 @@ data class ImportedChart(val title: String, val artist: String, val beats: List<
 class MainActivity : ComponentActivity() {
     private var player: MediaPlayer? = null
     private var chart by mutableStateOf<ImportedChart?>(null)
+    private var wallpaperUri by mutableStateOf<Uri?>(null)
+    private var wallpaperBitmap by mutableStateOf<ImageBitmap?>(null)
     private var status by mutableStateOf("导入 .rdzip / .zip / .rdlevel 谱面开始")
     private var running by mutableStateOf(false)
     private var score by mutableIntStateOf(0)
@@ -38,16 +48,40 @@ class MainActivity : ComponentActivity() {
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) importChart(uri)
     }
+    private val wallpaperPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            try {
+                contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: Exception) { }
+            wallpaperUri = uri
+            getSharedPreferences("doctor_settings", MODE_PRIVATE).edit().putString("wallpaper_uri", uri.toString()).apply()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        wallpaperUri = getSharedPreferences("doctor_settings", MODE_PRIVATE).getString("wallpaper_uri", null)?.let { Uri.parse(it) }
         setContent {
+            LaunchedEffect(wallpaperUri) {
+                val uri = wallpaperUri
+                wallpaperBitmap = if (uri == null) null else withContext(Dispatchers.IO) {
+                    try { contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it)?.asImageBitmap() } }
+                    catch (_: Exception) { null }
+                }
+            }
             MaterialTheme(colorScheme = darkColorScheme(
                 primary = Color(0xFF71E5D2), background = Color(0xFF101419),
                 surface = Color(0xFF1A222A), onSurface = Color(0xFFEAF2F5)
             )) {
-                Surface(Modifier.fillMaxSize(), color = Color(0xFF101419)) {
-                    Column(
+                Surface(Modifier.fillMaxSize(), color = Color.Transparent) {
+                    Box(Modifier.fillMaxSize()) {
+                        Box(Modifier.fillMaxSize().background(Color(0xFF101419)))
+                        wallpaperBitmap?.let { bitmap ->
+                            Image(bitmap = bitmap, contentDescription = "自定义背景壁纸",
+                                modifier = Modifier.fillMaxSize().alpha(0.58f), contentScale = ContentScale.Crop)
+                            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.30f)))
+                        }
+                        Column(
                         Modifier.fillMaxSize().padding(22.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterVertically)
@@ -55,7 +89,17 @@ class MainActivity : ComponentActivity() {
                         Text("RHYTHM DOCTOR", color = Color(0xFF71E5D2), fontSize = 13.sp)
                         Text("节奏医生 Mobile", fontSize = 27.sp)
                         Text(status, color = Color(0xFFB8C5CC))
-                        Button(onClick = { picker.launch(arrayOf("*/*")) }) { Text("导入自定义谱面") }
+                        if (!running) {
+                            OutlinedButton(onClick = { wallpaperPicker.launch(arrayOf("image/*")) }) { Text("选择背景壁纸") }
+                            if (wallpaperUri != null) {
+                                TextButton(onClick = {
+                                    wallpaperUri = null
+                                    wallpaperBitmap = null
+                                    getSharedPreferences("doctor_settings", MODE_PRIVATE).edit().remove("wallpaper_uri").apply()
+                                }) { Text("恢复默认背景") }
+                            }
+                        }
+                        Button(onClick = { picker.launch(arrayOf("*/*")) }, enabled = !running) { Text("导入自定义谱面") }
                         chart?.let { c ->
                             Text(c.title, fontSize = 21.sp)
                             Text(c.artist.ifBlank { "未知作者" }, color = Color.Gray)
@@ -74,6 +118,7 @@ class MainActivity : ComponentActivity() {
                             OutlinedButton(onClick = { stopGame() }) { Text("结束") }
                         }
                         Text("轻量模式 · 极简背景 · 离线谱面", color = Color.Gray, fontSize = 12.sp)
+                        }
                     }
                 }
             }
