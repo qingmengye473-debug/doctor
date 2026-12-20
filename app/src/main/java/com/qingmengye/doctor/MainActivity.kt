@@ -485,7 +485,7 @@ class MainActivity : ComponentActivity() {
                     val entry = entries.nextElement()
                     entryCount++
                     if (entryCount > 3000) error("谱包包含过多文件")
-                    val normalized = entry.name.replace('\\\\', '/')
+                    val normalized = entry.name.replace(92.toChar(), '/')
                     if (normalized.startsWith("/") || normalized.split('/').any { it == ".." }) {
                         error("谱包包含不安全路径")
                     }
