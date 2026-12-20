@@ -92,7 +92,7 @@ fun RhythmPlayfield(
                 pulses.forEachIndexed { pulseIndex, pulseTime ->
                     val x = left + width * ((pulseTime - firstPulse).toFloat() / duration.toFloat()).coerceIn(0f, 1f)
                     val isCurrent = pulseIndex == activePulse
-                    val isTarget = pulseIndex == 6
+                    val isTarget = pulseIndex == pulses.lastIndex
                     val color = if (isTarget) Color(0xFFFFD166) else Color(0xFF83A2AD)
                     if (isCurrent) {
                         drawCircle(color.copy(alpha = 0.22f), 12.dp.toPx(), Offset(x, centerY))
