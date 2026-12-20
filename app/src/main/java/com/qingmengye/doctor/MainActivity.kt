@@ -602,11 +602,9 @@ class MainActivity : ComponentActivity() {
             return (SystemClock.elapsedRealtime() - startAt).coerceAtLeast(0L)
         }
         return try {
-            val timestamp = activePlayer.timestamp
+            val timestamp = activePlayer.getTimestamp()
             if (timestamp != null) {
-                val elapsedUs = (System.nanoTime() - timestamp.nanoTime) / 1_000L
-                val mediaUs = timestamp.mediaTimeUs + (elapsedUs * timestamp.clockRate).toLong()
-                (mediaUs / 1_000L).coerceAtLeast(0L)
+                (timestamp.getAnchorMediaTimeUs() / 1_000L).coerceAtLeast(0L)
             } else {
                 activePlayer.currentPosition.toLong().coerceAtLeast(0L)
             }
