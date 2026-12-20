@@ -65,7 +65,7 @@ def download_level(level):
                 raise RuntimeError("response is not a ZIP archive")
             with zipfile.ZipFile(io.BytesIO(data)) as archive:
                 names = archive.namelist()
-                normalized = [name.replace("\\\\", "/") for name in names]
+                normalized = [name.replace(chr(92), "/") for name in names]
                 if any(name.startswith("/") or ".." in name.split("/") for name in normalized):
                     raise RuntimeError("archive contains an unsafe path")
                 main_name = next((name for name in names if name.lower() == "main.rdlevel"), None)
