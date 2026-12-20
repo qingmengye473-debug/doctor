@@ -3,6 +3,12 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
+val signingStorePath = System.getenv("ANDROID_KEYSTORE_PATH")
+val signingStorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+val signingKeyAlias = System.getenv("ANDROID_KEY_ALIAS")
+val signingKeyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+
 android {
     namespace = "com.qingmengye.doctor"
     compileSdk = 35
@@ -10,8 +16,20 @@ android {
         applicationId = "com.qingmengye.doctor"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 1000 + ciRunNumber
+        versionName = "0.1.$ciRunNumber"
+    }
+    signingConfigs {
+        create("stable") {
+            storeFile = file(requireNotNull(signingStorePath) { "ANDROID_KEYSTORE_PATH is required" })
+            storePassword = requireNotNull(signingStorePassword) { "ANDROID_KEYSTORE_PASSWORD is required" }
+            keyAlias = requireNotNull(signingKeyAlias) { "ANDROID_KEY_ALIAS is required" }
+            keyPassword = requireNotNull(signingKeyPassword) { "ANDROID_KEY_PASSWORD is required" }
+        }
+    }
+    buildTypes {
+        getByName("debug") { signingConfig = signingConfigs.getByName("stable") }
+        getByName("release") { signingConfig = signingConfigs.getByName("stable") }
     }
     buildFeatures { compose = true }
     compileOptions {
