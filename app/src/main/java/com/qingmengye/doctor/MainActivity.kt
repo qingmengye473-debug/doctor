@@ -697,7 +697,13 @@ class MainActivity : ComponentActivity() {
         return try {
             val timestamp = activePlayer.getTimestamp()
             if (timestamp != null) {
-                (timestamp.getAnchorMediaTimeUs() / 1_000L).coerceAtLeast(0L)
+                // MediaTimestamp is an anchor pair, not a continuously advancing position.
+                // Project its media-time anchor forward using the corresponding monotonic system clock.
+                val anchorMediaMs = timestamp.getAnchorMediaTimeUs() / 1_000L
+                val elapsedSinceAnchorNs = System.nanoTime() - timestamp.getAnchorSystemNanoTime()
+                val clockRate = timestamp.getMediaClockRate().toDouble()
+                val projectedMs = anchorMediaMs + (elapsedSinceAnchorNs.toDouble() * clockRate / 1_000_000.0).toLong()
+                projectedMs.coerceAtLeast(0L)
             } else {
                 activePlayer.currentPosition.toLong().coerceAtLeast(0L)
             }
