@@ -9,6 +9,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -21,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.runtime.*
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -43,7 +46,12 @@ import java.net.URLEncoder
 import java.io.ByteArrayOutputStream
 import java.util.zip.ZipFile
 
-data class ChartBeat(val timeMs: Long, val row: Int)
+data class ChartBeat(
+    val timeMs: Long,
+    val row: Int,
+    val startMs: Long = timeMs,
+    val pulseTimesMs: List<Long> = listOf(timeMs)
+)
 data class ImportedChart(val title: String, val artist: String, val beats: List<ChartBeat>, val audio: File?)
 data class OnlineLevel(
     val id: String, val song: String, val artist: String, val authors: String,
@@ -71,6 +79,7 @@ class MainActivity : ComponentActivity() {
     private var running by mutableStateOf(false)
     private var score by mutableIntStateOf(0)
     private var lastDelta by mutableStateOf("—")
+    private var playheadMs by mutableLongStateOf(0L)
     private var startAt = 0L
     private var beatIndex = 0
     private var tapCount = 0
@@ -93,6 +102,13 @@ class MainActivity : ComponentActivity() {
         wallpaperUri = getSharedPreferences("doctor_settings", MODE_PRIVATE).getString("wallpaper_uri", null)?.let { Uri.parse(it) }
         refreshDownloadedFiles()
         setContent {
+            LaunchedEffect(running) {
+                while (running) {
+                    withFrameNanos { }
+                    playheadMs = player?.currentPosition?.toLong()
+                        ?: (SystemClock.elapsedRealtime() - startAt).coerceAtLeast(0L)
+                }
+            }
             LaunchedEffect(wallpaperUri) {
                 val uri = wallpaperUri
                 wallpaperBitmap = if (uri == null) null else withContext(Dispatchers.IO) {
@@ -213,14 +229,20 @@ class MainActivity : ComponentActivity() {
                             Button(onClick = { startGame() }, enabled = c.beats.isNotEmpty()) { Text("开始练习") }
                         }
                         if (running) {
-                            Text("准备好，在每个心跳点按下！", color = Color(0xFF71E5D2))
-                            Text("得分  $score", fontSize = 28.sp)
+                            Text("跟随心跳提示，在第七拍按下", color = Color(0xFF71E5D2))
+                            Text("得分  $score", fontSize = 26.sp)
                             Text("最近判定  $lastDelta")
-                            Button(
-                                onClick = { onTap() },
-                                modifier = Modifier.fillMaxWidth().height(150.dp),
-                                shape = RoundedCornerShape(24.dp)
-                            ) { Text("按下 / TAP", fontSize = 28.sp) }
+                            RhythmPlayfield(
+                                beats = chart?.beats.orEmpty(),
+                                playheadMs = playheadMs,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .pointerInput(running) {
+                                        detectTapGestures { onTap() }
+                                    }
+                            )
+                            Text("点击节奏区域任意位置", color = Color(0xFFB8C5CC), fontSize = 13.sp)
                             OutlinedButton(onClick = { stopGame() }) { Text("结束") }
                         }
                         Text("轻量模式 · 极简背景 · 离线谱面", color = Color.Gray, fontSize = 12.sp)
@@ -272,20 +294,23 @@ class MainActivity : ComponentActivity() {
             val settings = json.optJSONObject("settings") ?: JSONObject()
             val events = json.optJSONArray("events") ?: error("谱面缺少 events")
             val bpmEvents = mutableListOf<Pair<Int, Double>>()
-            val beatEvents = mutableListOf<Triple<Int, Double, Int>>()
+            val beatEvents = mutableListOf<Triple<Int, Double, JSONObject>>()
             var songName: String? = null
             for (i in 0 until events.length()) {
                 val e = events.optJSONObject(i) ?: continue
                 val type = e.optString("type")
                 val bar = e.optInt("bar", 1).coerceAtLeast(1)
                 val beat = e.optDouble("beat", 1.0)
-                if (type == "SetBeatsPerMinute") bpmEvents += bar to e.optDouble("beatsPerMinute", 120.0)
+                if (type == "SetBeatsPerMinute") {
+                    bpmEvents += bar to e.optDouble("beatsPerMinute", 120.0).coerceIn(1.0, 1000.0)
+                }
                 if (type == "PlaySong") {
-                    songName = e.optString("filename").takeIf { it.isNotBlank() }
-                        ?: e.optJSONObject("song")?.optString("filename")
+                    val song = e.optJSONObject("song")
+                    songName = song?.optString("filename")?.takeIf { it.isNotBlank() }
+                        ?: e.optString("filename").takeIf { it.isNotBlank() }
                 }
                 if (type == "AddClassicBeat" || type == "AddFreeTimeBeat" || type == "AddOneshotBeat") {
-                    beatEvents += Triple(bar, beat, e.optInt("row", 0))
+                    beatEvents += Triple(bar, beat, e)
                 }
             }
             val sortedTempo = bpmEvents.sortedBy { it.first }
@@ -303,7 +328,18 @@ class MainActivity : ComponentActivity() {
                 seconds += (beat - 1.0) * 60.0 / currentBpm
                 return (seconds * 1000.0).toLong()
             }
-            val beats = beatEvents.map { ChartBeat(timeAt(it.first, it.second), it.third) }.sortedBy { it.timeMs }
+            val beats = beatEvents.map { (bar, beat, event) ->
+                val row = event.optInt("row", 0)
+                val start = timeAt(bar, beat)
+                if (event.optString("type") == "AddClassicBeat") {
+                    val tick = event.optDouble("tick", 1.0).coerceIn(0.05, 16.0)
+                    val pulses = (0..6).map { pulse -> timeAt(bar, beat + tick * pulse) }
+                    ChartBeat(pulses.last(), row, start, pulses)
+                } else {
+                    // Preserve authored event timing until free-time and oneshot rules are implemented.
+                    ChartBeat(start, row, start, listOf(start))
+                }
+            }.sortedBy { it.timeMs }
             val audio = songName?.let { File(levelFile.parentFile, it) }?.takeIf { it.exists() }
             chart = ImportedChart(
                 settings.optString("song", levelFile.nameWithoutExtension),
@@ -540,9 +576,10 @@ class MainActivity : ComponentActivity() {
         lastDelta = "—"
         beatIndex = 0
         tapCount = 0
-        startAt = SystemClock.elapsedRealtime()
-        running = true
         player?.start()
+        startAt = SystemClock.elapsedRealtime()
+        playheadMs = 0L
+        running = true
         status = if (player == null) "练习中（无伴奏计时）" else "练习中"
     }
 
